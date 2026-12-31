@@ -12,6 +12,7 @@ export interface CustomProviderUpdateOptions {
   speechReferenceRefreshAgents?: AgentKind[];
   codexImageGenerationRestartPolicy?: CodexImageGenerationRestartPolicy;
   removeWithdrawnModels?: WithdrawnModelTarget[];
+  applySelectedModels?: { selectedIds: string[]; removeIdsByAgent?: Partial<Record<AgentKind, string[]>>; upstreamIdsByAgent?: Partial<Record<AgentKind, string[]>> };
   listingReceipts?: Partial<Record<AgentKind, string>>;
   mergeExistingHeaderAgents?: AgentKind[];
 }
@@ -41,6 +42,7 @@ export type CustomProviderUpdateResult =
       speechReferenceAdded?: true;
       withdrawnRemoved?: WithdrawnModelTarget[];
       withdrawnGoneIds?: string[];
+      selectedAddedIds?: string[];
     }
   | {
       ok: false;

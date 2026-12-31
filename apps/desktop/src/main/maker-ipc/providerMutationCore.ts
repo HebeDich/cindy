@@ -18,11 +18,13 @@ import { isGeminiChatEndpoint } from '../../shared/geminiApiConnection.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../shared/llamaCpp.js';
 import { MANAGED_OLLAMA_PROVIDER_ID, isManagedSidecarProviderId } from '../../shared/localModelRuntime.js';
 import { appendSpeechModels, missingSpeechReference } from '../../shared/speechProviderSetup.js';
+import { applySelectedModelRefresh } from '../../shared/modelRefreshSelection.js';
 import {
   PROVIDER_CREDENTIALS_NOT_WRITTEN,
   type CodexImageGenerationRestartPolicy,
   type CustomProviderUpdateOptions,
   type CustomProviderUpdateResult,
+  type WithdrawnModelTarget,
 } from '../../shared/customProviderUpdate.js';
 import { createLogger } from '../logger.js';
 import { removeConfirmedWithdrawnModels, validateCustomProviderConfig } from '../maker-host/custom-provider-store.js';
@@ -86,7 +88,7 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     return creating && Object.keys(input).length === 1 && input.bindGeminiImages === true ? { bindGeminiImages: true } : null;
   }
   const entries = Object.entries(input as Record<string, unknown>);
-  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'listingReceipts' && key !== 'mergeExistingHeaderAgents'))
+  if (entries.some(([key]) => key !== 'source' && key !== 'codexImageGenerationRestartPolicy' && key !== 'appendSpeechModelsOnly' && key !== 'appendRealtimeModelsOnly' && key !== 'speechReferenceRefreshAgents' && key !== 'removeWithdrawnModels' && key !== 'applySelectedModels' && key !== 'listingReceipts' && key !== 'mergeExistingHeaderAgents'))
     return null;
   const source = (input as Record<string, unknown>).source;
   if (source !== undefined && source !== 'manual-settings') return null;
@@ -117,6 +119,22 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
       || !(target as { modelId: string }).modelId))) return null;
   if (withdrawn && (withdrawn as { modelId: string }[]).reduce((sum, target) => sum + target.modelId.length, 0) > 4_000_000) return null;
   if (withdrawn && (append || refreshAgents || mergeHeaderAgents)) return null;
+  const applySelected = (input as Record<string, unknown>).applySelectedModels;
+  if (applySelected !== undefined) {
+    const validIdList = (value: unknown, required: boolean) => value === undefined
+      ? !required
+      : Array.isArray(value) && value.length <= 100_000
+        && value.every(id => typeof id === 'string' && id.length > 0 && id.length <= 512)
+        && value.reduce((sum, id) => sum + id.length, 0) <= 4_000_000;
+    const validIdMap = (value: unknown): boolean => !!value && typeof value === 'object' && !Array.isArray(value)
+      && Object.entries(value).every(([agent, list]) => VALID_AGENTS.includes(agent as AgentKind) && validIdList(list, true));
+    if (!applySelected || typeof applySelected !== 'object' || Array.isArray(applySelected)
+      || Object.keys(applySelected).some(key => key !== 'selectedIds' && key !== 'removeIdsByAgent' && key !== 'upstreamIdsByAgent')
+      || !validIdList((applySelected as { selectedIds?: unknown }).selectedIds, true)
+      || (applySelected as { removeIdsByAgent?: unknown }).removeIdsByAgent !== undefined && !validIdMap((applySelected as { removeIdsByAgent?: unknown }).removeIdsByAgent)
+      || (applySelected as { upstreamIdsByAgent?: unknown }).upstreamIdsByAgent !== undefined && !validIdMap((applySelected as { upstreamIdsByAgent?: unknown }).upstreamIdsByAgent)
+      || creating || append || realtime || withdrawn || policy || mergeHeaderAgents) return null;
+  }
   const receipts = (input as Record<string, unknown>).listingReceipts;
   if (receipts !== undefined && (!receipts || typeof receipts !== 'object' || Array.isArray(receipts)
     || Object.entries(receipts).some(([agent, value]) => !VALID_AGENTS.includes(agent as AgentKind)
@@ -129,6 +147,13 @@ export function parseCustomProviderUpdateOptions(input: unknown, creating = fals
     ...(refreshAgents ? { speechReferenceRefreshAgents: refreshAgents as AgentKind[] } : {}),
     ...(withdrawn ? { removeWithdrawnModels: (withdrawn as { agent: AgentKind; modelId: string }[])
       .map(({ agent, modelId }) => ({ agent, modelId })) } : {}),
+    ...(applySelected ? { applySelectedModels: {
+      selectedIds: [...new Set((applySelected as { selectedIds: string[] }).selectedIds)],
+      ...((applySelected as { removeIdsByAgent?: Partial<Record<AgentKind, string[]>> }).removeIdsByAgent
+        ? { removeIdsByAgent: Object.fromEntries(Object.entries((applySelected as { removeIdsByAgent: Record<string, string[]> }).removeIdsByAgent).map(([agent, ids]) => [agent, [...new Set(ids)]])) } : {}),
+      ...((applySelected as { upstreamIdsByAgent?: Partial<Record<AgentKind, string[]>> }).upstreamIdsByAgent
+        ? { upstreamIdsByAgent: Object.fromEntries(Object.entries((applySelected as { upstreamIdsByAgent: Record<string, string[]> }).upstreamIdsByAgent).map(([agent, ids]) => [agent, [...new Set(ids)]])) } : {}),
+    } } : {}),
     ...(receipts ? { listingReceipts: { ...(receipts as Partial<Record<AgentKind, string>>) } } : {}),
     ...(mergeHeaderAgents ? { mergeExistingHeaderAgents: [...(mergeHeaderAgents as AgentKind[])] } : {}),
   };
@@ -1098,6 +1123,7 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
       let codexHostPrepared = false;
       let speechReferenceAdded = false;
       let withdrawnResult: { removed: { agent: AgentKind; modelId: string }[]; goneIds: string[] } | null = null;
+      let selectedAddedResult: string[] = [];
       try {
         assertProviderMutationOwner(ownerAtIngress);
         const previous = await store.getCustomProvider(config.id);
@@ -1129,6 +1155,23 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           config = resolveLatest(previous);
           const latestValidation = validateCustomProviderConfig(config, { allowLegacyXai: true });
           if (!latestValidation.ok) throwIpcError(latestValidation.code, latestValidation.message);
+          separated = splitCustomProviderHeaders(config);
+        }
+        if (options.applySelectedModels) {
+          if (Object.keys(keys).length) throwIpcError('INVALID_PARAMS', 'model selection cannot change credentials');
+          try {
+            const applied = applySelectedModelRefresh(
+              previous, config, options.applySelectedModels.selectedIds,
+              options.applySelectedModels.removeIdsByAgent, options.applySelectedModels.upstreamIdsByAgent,
+            );
+            config = applied.config;
+            withdrawnResult = { removed: applied.removed, goneIds: applied.goneIds };
+            selectedAddedResult = applied.addedIds;
+          } catch {
+            throwIpcError('INVALID_PARAMS', 'connection changed during model selection');
+          }
+          const validation = validateCustomProviderConfig(config, { allowLegacyXai: true });
+          if (!validation.ok) throwIpcError(validation.code, validation.message);
           separated = splitCustomProviderHeaders(config);
         }
         if (options.speechReferenceRefreshAgents) {
@@ -1320,7 +1363,8 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
           withdrawalReviews.set(config.id, { revision: getProviderRouteCredentialRevision(config.id), owner: ownerAtIngress, superseded });
         }
         return { ok: true, ...(speechReferenceAdded ? { speechReferenceAdded: true as const } : {}),
-          ...(withdrawnResult ? { withdrawnRemoved: withdrawnResult.removed, withdrawnGoneIds: withdrawnResult.goneIds } : {}) };
+          ...(withdrawnResult ? { withdrawnRemoved: withdrawnResult.removed, withdrawnGoneIds: withdrawnResult.goneIds } : {}),
+          ...(options.applySelectedModels ? { selectedAddedIds: selectedAddedResult } : {}) };
       } finally {
         if (codexHostPrepared) deps.cancelCodexCustomProviderHostChange?.();
         if (generation !== null) finishOAuthMutation(config.id, generation);

@@ -5322,6 +5322,22 @@
         "refreshReconnect": "Gagal memuat daftar model. Sambungkan ulang penyedia ini lalu coba lagi.",
         "vertexCatalogUnavailable": "Daftar model Vertex AI tidak dapat diambil dengan kunci API ini. Periksa kunci dan izinnya atau tambahkan ID model secara manual.",
         "refreshFetchDisabled": "Pengambilan katalog model jarak jauh tidak aktif, penyegaran dilewati",
+        "picker": {
+          "heading": "Pilih model untuk ditambahkan · {{provider}}",
+          "intro_select": "Daftar model telah diambil dari penyedia. Centang model baru yang ingin ditambahkan; model yang sudah ada tidak berubah.",
+          "intro_upToDate": "Tidak ada model baru kali ini. Tinjau hasil di bawah atau kelola model yang sudah tidak disediakan.",
+          "searchPlaceholder": "Cari nama atau ID model",
+          "selected": "{{count}} dari {{total}} model baru dipilih",
+          "selectFiltered": "Pilih hasil saringan",
+          "clearSelection": "Bersihkan",
+          "selectAll": "Pilih semua",
+          "empty_search": "Tidak ada model yang cocok",
+          "empty_upstream": "Penyedia tidak mengembalikan model untuk ditambahkan",
+          "alreadyAdded": "Sudah ditambahkan",
+          "withdrawnHeading": "Model tersimpan yang tidak dikembalikan kali ini (centang untuk menghapus, total {{count}})",
+          "removalSelected": "{{count}} ditandai untuk dihapus. Model baru yang tidak dicentang tidak akan ditambahkan.",
+          "confirm_other": "Tambahkan {{count}} model"
+        },
         "withdrawn": {
           "rowStatus": "Tidak terdaftar saat penyegaran terakhir",
           "refreshFound": "Tidak lagi ditawarkan di upstream: {{count}}",

@@ -5275,6 +5275,22 @@
         "refreshReconnect": "模型清单重整未成。请重连此供方，再试。",
         "vertexCatalogUnavailable": "此 API Key 未能取 Vertex AI 模型清单。请核密钥及权限，或手添模型 ID。",
         "refreshFetchDisabled": "模型目录远程获取未启，已略重整",
+        "picker": {
+          "heading": "择欲入之模型 · {{provider}}",
+          "intro_select": "已从供应商拉取模型清单。勾选欲入清单之新模型；已有模型照旧不动。",
+          "intro_upToDate": "此番无新模型可入。可观下方结果，或处置上游不再提供之旧模型。",
+          "searchPlaceholder": "检索模型名或 ID",
+          "selected": "已择新模型 {{count}} 个，共 {{total}} 个",
+          "selectFiltered": "全择筛选所得",
+          "clearSelection": "清空所选",
+          "selectAll": "全选",
+          "empty_search": "无有相合之模型",
+          "empty_upstream": "上游未回可入之模型",
+          "alreadyAdded": "已在清单",
+          "withdrawnHeading": "上游此番未回之旧模型（勾选即移除，共 {{count}} 个）",
+          "removalSelected": "已择移除 {{count}} 个；未勾选之新模型不会加入。",
+          "confirm_other": "添加 {{count}} 个模型"
+        },
         "withdrawn": {
           "rowStatus": "上次刷新未列",
           "refreshFound": "上游已不复供 {{count}} 个模型",

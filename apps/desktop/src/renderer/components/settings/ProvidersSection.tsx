@@ -72,8 +72,7 @@ import {
   isDataOwnerGenerationCurrent,
   type DataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
-import { WithdrawnModelsDialog, type WithdrawnModelsReview } from './WithdrawnModelsDialog';
-import { createLogger } from '@/lib/logger';
+import { ModelRefreshSelectionDialog, type ModelRefreshSelectionReview } from './ModelRefreshSelectionDialog';
 import { providerDisplayName } from '@/lib/providerDisplayName';
 import { providerMonogram } from '@/lib/providerModels';
 import { clearGlmFlashDiscovery, hasGlmFlashDiscovery, isGlmApiBase, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
@@ -194,7 +193,7 @@ import { LocalProviderImportButton } from './LocalProviderImportButton';
 import { providerGroupDeviceCount } from '../../../shared/providerGroup';
 import { remoteProviderEntryKey } from '@/lib/remoteProviderGroups';
 import { applyProviderOrder } from '../../../shared/providerOrder';
-import type { AgentKind, CustomProviderConfig, ProviderView } from '@cindy/model-providers';
+import type { AgentKind, CustomProviderConfig, DiscoveredModel, ProviderView } from '@cindy/model-providers';
 import { isCustomRoutedProvider, isOrganizationManagedProvider, storedCustomProviderId } from '@cindy/model-providers';
 
 const loadModelGroupsSection = () => import('./ModelGroupsSection');
@@ -399,10 +398,11 @@ function BetaTag({ label }: { label: string }) {
   return <Badge tone="outline" size="xs" className="bg-[var(--settings-badge-bg)]">{label}</Badge>;
 }
 
-const withdrawnLog = createLogger('ProvidersWithdrawnModels');
-type WithdrawnModelsOwnedReview = WithdrawnModelsReview & {
-  dataOwnerId: string | null;
-  ownerGeneration: number | null;
+type ModelRefreshSelectionOwnedReview = ModelRefreshSelectionReview & {
+  config: CustomProviderConfig;
+  upstreamIdsByAgent: Partial<Record<AgentKind, string[]>>;
+  speechAgents: AgentKind[];
+  listingReceipts: Partial<Record<AgentKind, string>>;
 };
 
 type ProviderOwnerScope = { dataOwnerId: string | null; ownerGeneration: number };
@@ -2845,9 +2845,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
     refreshingProviderIdRef.current = null;
     setRefreshingProviderId(null);
   }, []);
-  const [withdrawnReview, setWithdrawnReview] = useState<WithdrawnModelsOwnedReview | null>(null);
-  const [removingWithdrawn, setRemovingWithdrawn] = useState(false);
-  const withdrawnToastIdRef = useRef<string | null>(null);
+  const [selectionReview, setSelectionReview] = useState<ModelRefreshSelectionOwnedReview | null>(null);
+  const [savingSelection, setSavingSelection] = useState(false);
 
   useEffect(() => {
     if (!can('refreshModels')) return;
@@ -3345,12 +3344,9 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
   const handleRefreshModels = useCallback(
     async (p: ProviderView) => {
       if (!beginProviderRefresh(p.id)) return;
-      if (withdrawnToastIdRef.current) toast.dismiss(withdrawnToastIdRef.current);
-      withdrawnToastIdRef.current = null;
-      setWithdrawnReview(null);
+      setSelectionReview(null);
       try {
         const config = providerViewToCustomProviderConfig(p);
-        let added = 0;
         let failureCode: ProviderErrorCode | undefined;
         let vertexUnavailable = false;
         let flashAccessRevoked = false;
@@ -3365,6 +3361,8 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
         let withdrawnSuspicious = false;
         const withdrawn = new Map<string, { id: string; name: string; agents: AgentKind[] }>();
         const absentByAgent = new Map<AgentKind, Set<string>>();
+        const candidateMap = new Map<string, { id: string; name: string; agents: AgentKind[]; added: boolean; model: DiscoveredModel }>();
+        const upstreamIdsByAgent: Partial<Record<AgentKind, string[]>> = {};
         const listingReceipts: Partial<Record<AgentKind, string>> = {};
         const refreshBatch = crypto.randomUUID();
         const batch = await pageApi.customProviders.fetchModelsForRefresh(p, config);
@@ -3408,18 +3406,30 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
           }
           refreshedAgents.add(agent);
           if (r.listingReceipt) listingReceipts[agent] = r.listingReceipt;
+          upstreamIdsByAgent[agent] = r.models.map((model) => model.id);
           const openRouterCatalog = openRouterDiscoveryCatalogUrl(rt.baseUrl, rt.modelsUrl ?? config.auth?.oauth?.modelsDiscoveryUrl);
-          const merged = appendDiscoveredCustomProviderModels(
-            rt.models,
-            r.models,
-            openRouterCatalog,
-          );
-          rt.models = merged.models;
-          added += merged.addedIds.length;
+          const known = new Set(rt.models.map((model) => model.id));
+          const capabilityModels = r.models.filter((model) => model.discoveredMetadata?.mode);
+          rt.models = appendDiscoveredCustomProviderModels(rt.models, capabilityModels, openRouterCatalog).models;
+          for (const model of r.models) {
+            if (model.discoveredMetadata?.mode || known.has(model.id)) continue;
+            const entry = candidateMap.get(model.id);
+            if (entry) {
+              if (!entry.agents.includes(agent)) entry.agents.push(agent);
+            } else {
+              candidateMap.set(model.id, {
+                id: model.id,
+                name: model.name || model.id,
+                agents: [agent],
+                added: true,
+                model,
+              });
+            }
+          }
           if (!isCompleteModelListing(r)) {
             catalogsComplete = false;
           } else {
-            const result = findWithdrawnCustomProviderModels(merged.models, r.models);
+            const result = findWithdrawnCustomProviderModels(rt.models, r.models);
             withdrawnSuspicious ||= result.suspicious;
             absentByAgent.set(agent, new Set(result.withdrawn.map((model) => model.id)));
             for (const model of result.withdrawn) {
@@ -3450,123 +3460,146 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
           runtime.models = runtime.models.map(({ missingUpstream: _missing, ...model }) =>
             absent?.has(model.id) ? { ...model, missingUpstream: true as const } : model);
         }
-        let speechReferenceAdded = false;
-        const saved = await confirmProviderChange(async (options) => {
-          const result = await pageApi.customProviders.update(config, {}, {
-            ...options,
-            ...(providerSpeechSetup(p) ? { speechReferenceRefreshAgents: [...refreshedAgents] } : {}),
-            ...(Object.keys(listingReceipts).length ? { listingReceipts } : {}),
+        const candidates = [...candidateMap.values()]
+          .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+        const hasNewModels = candidates.length > 0;
+        const hasWithdrawn = catalogsComplete && withdrawn.size > 0;
+        if (!hasNewModels && !hasWithdrawn) {
+          let speechReferenceAdded = false;
+          const saved = await confirmProviderChange(async (options) => {
+            const result = await pageApi.customProviders.update(config, {}, {
+              ...options,
+              ...(providerSpeechSetup(p) ? { speechReferenceRefreshAgents: [...refreshedAgents] } : {}),
+              ...(Object.keys(listingReceipts).length ? { listingReceipts } : {}),
+            });
+            speechReferenceAdded = result.ok && result.speechReferenceAdded === true;
+            return result;
           });
-          speechReferenceAdded = result.ok && result.speechReferenceAdded === true;
-          return result;
-        });
-        if (!saved) return;
-        if (catalogsComplete && withdrawn.size > 0) {
-          const review: WithdrawnModelsOwnedReview = {
-            providerId: p.id,
-            providerName: providerDisplayName(p, t),
-            models: [...withdrawn.values()],
-            suspicious: withdrawnSuspicious,
-            dataOwnerId,
-            ownerGeneration,
-          };
-          if (speechReferenceAdded) toast.success(t('settings.providers.models.refreshSpeechAdded'));
-          withdrawnToastIdRef.current = toast.info(
-            withdrawnSuspicious
-              ? added > 0
-                ? t('settings.providers.models.withdrawn.refreshAddedSuspicious', { added, count: withdrawn.size })
-                : t('settings.providers.models.withdrawn.refreshSuspicious', { count: withdrawn.size })
-              : added > 0
-                ? t('settings.providers.models.withdrawn.refreshAdded', { added, count: withdrawn.size })
-                : t('settings.providers.models.withdrawn.refreshFound', { count: withdrawn.size }),
-            {
-              duration: 10_000,
-              action: {
-                label: t('settings.providers.models.withdrawn.review'),
-                onClick: () => setWithdrawnReview(review),
-              },
-            },
-          );
-        } else if (speechReferenceAdded) {
-          toast.success(t('settings.providers.models.refreshSpeechAdded'));
-        } else if (added > 0) {
-          toast.success(t('settings.providers.models.refreshAdded', { count: added }));
-        } else {
-          toast.success(t('settings.providers.models.refreshNoNew'));
+          if (!saved) return;
+          if (speechReferenceAdded) {
+            toast.success(t('settings.providers.models.refreshSpeechAdded'));
+          } else {
+            toast.success(t('settings.providers.models.refreshNoNew'));
+          }
+          refetch();
+          return;
         }
-        refetch();
+        setSelectionReview({
+          providerId: p.id,
+          providerName: providerDisplayName(p, t),
+          candidates,
+          withdrawn: hasWithdrawn ? [...withdrawn.values()] : [],
+          suspicious: withdrawnSuspicious,
+          hasNewModels,
+          dataOwnerId,
+          ownerGeneration,
+          config,
+          upstreamIdsByAgent,
+          speechAgents: [...refreshedAgents],
+          listingReceipts,
+        });
       } catch {
         toast.error(t('settings.providers.models.refreshFailed'));
       } finally {
         finishProviderRefresh(p.id);
       }
     },
-    [beginProviderRefresh, confirmProviderChange, dataOwnerId, finishProviderRefresh, ownerGeneration, refetch, t],
+    [beginProviderRefresh, confirmProviderChange, dataOwnerId, finishProviderRefresh, ownerGeneration, pageApi, refetch, t],
   );
 
-  const removeWithdrawnModels = useCallback(
-    async (modelIds: string[]) => {
-      const review = withdrawnReview;
-      if (!review || removingWithdrawn || refreshingProviderIdRef.current === review.providerId) return;
+  const saveSelectedModels = useCallback(
+    async (selectedIds: string[], removedIds: string[]) => {
+      const review = selectionReview;
+      if (!review || savingSelection) return;
       const provider = providers.find((candidate) => candidate.id === review.providerId);
       if (!provider || review.dataOwnerId !== dataOwnerId || review.ownerGeneration !== ownerGeneration) {
-        setWithdrawnReview(null);
-        toast.error(t('settings.providers.models.withdrawn.removeFailed'));
+        setSelectionReview(null);
+        toast.error(t('settings.providers.models.withdrawn.stale'));
         return;
       }
-      setRemovingWithdrawn(true);
+      setSavingSelection(true);
       const owner = getDataOwnerGeneration();
       try {
-        const chosen = new Set(modelIds);
-        const targets = review.models.filter((model) => chosen.has(model.id))
-          .flatMap((model) => model.agents.map((agent) => ({ agent, modelId: model.id })));
+        const request = structuredClone(review.config);
+        for (const agentKey of Object.keys(request.runtimes)) {
+          const agent = agentKey as AgentKind;
+          const runtime = request.runtimes[agent];
+          if (!runtime) continue;
+          const discovered = review.candidates.filter((candidate) => candidate.agents.includes(agent)).map((candidate) => candidate.model);
+          if (!discovered.length) continue;
+          const openRouterCatalog = openRouterDiscoveryCatalogUrl(runtime.baseUrl, runtime.modelsUrl);
+          runtime.models = appendDiscoveredCustomProviderModels(
+            runtime.models, discovered, openRouterCatalog, new Set(selectedIds),
+          ).models;
+        }
+        const removeSet = new Set(removedIds);
+        const removeIdsByAgent: Partial<Record<AgentKind, string[]>> = {};
+        for (const model of review.withdrawn) {
+          if (!removeSet.has(model.id)) continue;
+          for (const agent of model.agents) {
+            const list = removeIdsByAgent[agent] ?? [];
+            list.push(model.id);
+            removeIdsByAgent[agent] = list;
+          }
+        }
+        let speechReferenceAdded = false;
         let removed: { agent: AgentKind; modelId: string }[] = [];
         let goneIds: string[] = [];
+        let addedCount = 0;
         const saved = await confirmProviderChange(async (options) => {
-          const result = await pageApi.customProviders.update(providerViewToCustomProviderConfig(provider), {},
-            { ...options, removeWithdrawnModels: targets });
+          const result = await pageApi.customProviders.update(request, {}, {
+            ...options,
+            applySelectedModels: {
+              selectedIds,
+              ...(Object.keys(removeIdsByAgent).length ? { removeIdsByAgent } : {}),
+              upstreamIdsByAgent: review.upstreamIdsByAgent,
+            },
+            ...(providerSpeechSetup(provider) ? { speechReferenceRefreshAgents: review.speechAgents } : {}),
+            ...(Object.keys(review.listingReceipts).length ? { listingReceipts: review.listingReceipts } : {}),
+          });
           if (result.ok) {
+            speechReferenceAdded = result.speechReferenceAdded === true;
             removed = result.withdrawnRemoved ?? [];
             goneIds = result.withdrawnGoneIds ?? [];
+            addedCount = result.selectedAddedIds?.length ?? selectedIds.length;
           }
           return result;
         });
         if (!saved) return;
-        setWithdrawnReview(null);
-        if (!isDataOwnerGenerationCurrent(owner)) {
-          withdrawnLog.warn('withdrawn model cleanup skipped after account change', { count: removed.length });
-          return;
-        }
+        setSelectionReview(null);
         refetch();
-        if (removed.length === 0) {
-          toast.info(t('settings.providers.models.withdrawn.stale'));
-          return;
+        if (removed.length > 0 && isDataOwnerGenerationCurrent(owner)) {
+          const removedIdsAll = [...new Set(removed.map(({ modelId }) => modelId))];
+          const disableBatches: string[][] = [];
+          const disableIds = goneIds.filter((id) => id.length <= 256);
+          for (let index = 0; index < disableIds.length; index += 512) disableBatches.push(disableIds.slice(index, index + 512));
+          const cleanup = await Promise.allSettled([
+            pageApi.resetModelVisibilities(provider.id, removed),
+            ...disableBatches.map((modelIds) => pageApi.maker.setModelDisable({
+              kind: 'model', providerId: provider.id, modelIds, disabled: false,
+            })),
+          ]);
+          if (cleanup.some((result) => result.status === 'rejected' || result.value === false)) {
+            toast.warning(t('settings.providers.models.withdrawn.cleanupIncomplete', { count: removedIdsAll.length }));
+          }
         }
-        const removedIds = [...new Set(removed.map(({ modelId }) => modelId))];
-        const disableBatches: string[][] = [];
-        const disableIds = goneIds.filter((id) => id.length <= 256);
-        for (let index = 0; index < disableIds.length; index += 512) disableBatches.push(disableIds.slice(index, index + 512));
-        const cleanup = await Promise.allSettled([
-          pageApi.resetModelVisibilities(provider.id, removed),
-          ...disableBatches.map((modelIds) => pageApi.maker.setModelDisable({
-            kind: 'model', providerId: provider.id, modelIds, disabled: false,
-          })),
-        ]);
-        const cleanupIncomplete = cleanup.some((result) => result.status === 'rejected' || result.value === false);
-        if (cleanupIncomplete) {
-          withdrawnLog.warn('withdrawn model settings cleanup incomplete', { count: removedIds.length });
-          toast.warning(t('settings.providers.models.withdrawn.cleanupIncomplete', { count: removedIds.length }));
+        if (!isDataOwnerGenerationCurrent(owner)) return;
+        if (addedCount > 0) {
+          toast.success(t('settings.providers.models.refreshAdded', { count: addedCount }));
+        } else if (speechReferenceAdded) {
+          toast.success(t('settings.providers.models.refreshSpeechAdded'));
+        } else if (removed.length > 0) {
+          toast.success(t('settings.providers.models.withdrawn.removed', { count: removed.length }));
         } else {
-          toast.success(t('settings.providers.models.withdrawn.removed', { count: removedIds.length }));
+          toast.info(t('settings.providers.models.withdrawn.stale'));
         }
-      } catch (error) {
-        withdrawnLog.warn('withdrawn model removal failed', { error: error instanceof Error ? error.name : 'unknown' });
-        toast.error(t('settings.providers.models.withdrawn.removeFailed'));
+      } catch (err) {
+        toast.error(t('settings.providers.models.refreshFailed'));
       } finally {
-        setRemovingWithdrawn(false);
+        setSavingSelection(false);
       }
     },
-    [confirmProviderChange, dataOwnerId, ownerGeneration, providers, refetch, removingWithdrawn, t, withdrawnReview],
+    [confirmProviderChange, dataOwnerId, ownerGeneration, pageApi, providers, refetch, savingSelection, selectionReview, t],
   );
 
   const handleRefreshRemoteModels = useCallback(
@@ -4629,12 +4662,12 @@ export function ProvidersSection({ routing = false, onRoutingChange, routingFall
         </div>
       )}
 
-      <WithdrawnModelsDialog
-        review={withdrawnReview && withdrawnReview.dataOwnerId === dataOwnerId
-          && withdrawnReview.ownerGeneration === ownerGeneration ? withdrawnReview : null}
-        removing={removingWithdrawn}
-        onCancel={() => setWithdrawnReview(null)}
-        onRemove={(modelIds) => void removeWithdrawnModels(modelIds)}
+      <ModelRefreshSelectionDialog
+        review={selectionReview && selectionReview.dataOwnerId === dataOwnerId
+          && selectionReview.ownerGeneration === ownerGeneration ? selectionReview : null}
+        saving={savingSelection}
+        onCancel={() => setSelectionReview(null)}
+        onConfirm={(selectedIds, removedIds) => void saveSelectedModels(selectedIds, removedIds)}
       />
       {speechProvider && speechProvider.owner === dataOwnerId && speechProvider.generation === ownerGeneration && (
         <Suspense fallback={null}>

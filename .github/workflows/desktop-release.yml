@@ -1,0 +1,237 @@
+name: Desktop client release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (x.y.z, nonzero, without leading v)
+        required: true
+        type: string
+      region:
+        description: Endpoint region for the client
+        type: choice
+        options: [global, cn]
+        default: global
+      targets:
+        description: Platforms to build
+        type: choice
+        options: [all, win32-x64, darwin-arm64, linux-x64]
+        default: all
+      prerelease:
+        description: Mark GitHub Release as prerelease
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ github.event_name == 'push' && github.ref_name || format('manual-{0}-{1}', inputs.version, github.sha) }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      region: ${{ steps.meta.outputs.region }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_REGION: ${{ inputs.region }}
+          INPUT_TARGETS: ${{ inputs.targets }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const isDispatch = process.env.EVENT_NAME === 'workflow_dispatch';
+          const rawVersion = isDispatch ? process.env.INPUT_VERSION : process.env.REF_NAME.replace(/^v/, '');
+          if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(rawVersion)
+            || rawVersion.split('.').every((part) => Number(part) === 0)) {
+            console.error(`Invalid version "${rawVersion}" (expected nonzero x.y.z)`);
+            process.exit(1);
+          }
+          const tag = `v${rawVersion}`;
+          if (!isDispatch && process.env.REF_NAME !== tag) {
+            console.error(`Tag ${process.env.REF_NAME} must equal ${tag}`);
+            process.exit(1);
+          }
+          const region = isDispatch ? (process.env.INPUT_REGION || 'global') : 'global';
+          const selected = isDispatch ? (process.env.INPUT_TARGETS || 'all') : 'all';
+          const all = [
+            { target: 'win32-x64', os: 'windows-2025', platform: 'win32', arch: 'x64', pnpmOs: 'win32' },
+            { target: 'darwin-arm64', os: 'macos-15', platform: 'darwin', arch: 'arm64', pnpmOs: 'darwin' },
+            { target: 'linux-x64', os: 'ubuntu-24.04', platform: 'linux', arch: 'x64', pnpmOs: 'linux' },
+          ];
+          const matrix = { include: selected === 'all' ? all : all.filter((item) => item.target === selected) };
+          const prerelease = isDispatch && process.env.INPUT_PRERELEASE === 'true';
+          const out = [
+            `version=${rawVersion}`,
+            `region=${region}`,
+            `tag=${tag}`,
+            `prerelease=${prerelease}`,
+            `matrix=${JSON.stringify(matrix)}`,
+          ].join('\n');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, out + '\n');
+          NODE
+
+  build:
+    name: Build Desktop (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      DESKTOP_TARGET: ${{ matrix.target }}
+      DESKTOP_REGION: ${{ needs.prepare.outputs.region }}
+      DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
+      DESKTOP_PACKAGE_OUT: ${{ runner.temp }}/desktop-package
+      XDT_SKIP_AGENT_BIN_INSTALL: '1'
+      CINDY_FORGE_CI_ARTIFACT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          lfs: true
+          persist-credentials: false
+
+      - name: Verify Git LFS assets are materialized
+        run: git lfs pull
+
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Select target native dependencies
+        shell: bash
+        env:
+          MATRIX_PNPM_OS: ${{ matrix.pnpmOs }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+        run: pnpm config set --location=project --json supportedArchitectures "{\"os\":[\"$MATRIX_PNPM_OS\"],\"cpu\":[\"$MATRIX_ARCH\"],\"libc\":[\"glibc\"]}"
+
+      - name: Install Rust stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fakeroot dpkg-dev desktop-file-utils libarchive-tools binutils
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Fetch pinned agent binaries for packaging
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/ensure-agent-binaries.mjs --kinds=claude,codex,ripgrep,pi --platform=current
+
+      - name: Build unsigned client package
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: pnpm --filter desktop package:ci build
+
+      - name: Verify client package archive
+        run: pnpm --filter desktop package:ci verify
+
+      - name: Stage installer files
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/release-assets"
+          node <<'NODE'
+          const fs = require('fs');
+          const path = require('path');
+          const out = process.env.DESKTOP_PACKAGE_OUT;
+          const dest = path.join(process.env.RUNNER_TEMP, 'release-assets');
+          const files = fs.readdirSync(out);
+          const copied = [];
+          for (const name of files) {
+            if (name.endsWith('.exe') || name.endsWith('.deb') || (name.endsWith('.zip') && name.includes('hotfix') === false) || name.endsWith('.build-info.json')) {
+              fs.copyFileSync(path.join(out, name), path.join(dest, name));
+              copied.push(name);
+            }
+          }
+          if (!copied.some((name) => name.endsWith('.exe') || name.endsWith('.deb') || name.endsWith('.zip'))) {
+            throw new Error('No installer payload found in ' + files.join(', '));
+          }
+          fs.writeFileSync(path.join(dest, `manifest-${process.env.DESKTOP_TARGET}.json`), JSON.stringify({ target: process.env.DESKTOP_TARGET, files: copied }, null, 2));
+          NODE
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: desktop-release-${{ matrix.target }}
+          path: ${{ runner.temp }}/release-assets/*
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: desktop-release-*
+          merge-multiple: true
+
+      - name: Publish release and assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          COMMIT_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          find . -maxdepth 1 -type f \( -name '*.exe' -o -name '*.deb' -o -name '*.zip' -o -name '*.build-info.json' \) -exec sha256sum {} + > SHA256SUMS.txt
+          mapfile -t ASSETS < <(find . -maxdepth 1 -type f \( -name '*.exe' -o -name '*.deb' -o -name '*.zip' -o -name '*.build-info.json' \) -printf '%f\n' | sort)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo 'No installer assets found' >&2
+            exit 1
+          fi
+          BODY_FILE="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "## Cindy Desktop ${VERSION}"
+            echo ""
+            echo "Build commit: \`${COMMIT_SHA}\`"
+            echo ""
+            echo "### Downloads"
+            echo "- Windows x64: \`cindy-${VERSION}-Setup.exe\` (unsigned; SmartScreen may prompt: More info -> Run anyway)"
+            echo "- macOS Apple Silicon (arm64): \`cindy-${VERSION}-arm64.zip\` (ad-hoc signed; after unzipping run \`xattr -cr Cindy.app\` or open via right-click -> Open)"
+            echo "- Linux x64: \`cindy-${VERSION}-amd64.deb\`"
+            echo ""
+            echo "Checksums are listed in \`SHA256SUMS.txt\`."
+          } > "$BODY_FILE"
+
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$REPO" --clobber "${ASSETS[@]}" SHA256SUMS.txt
+            gh release edit "$TAG" --repo "$REPO" --notes-file "$BODY_FILE"
+          else
+            PRERELEASE_ARGS=()
+            if [ "$PRERELEASE" = "true" ]; then PRERELEASE_ARGS=(--prerelease); fi
+            gh release create "$TAG" --repo "$REPO" --target "$COMMIT_SHA" --title "Cindy ${VERSION}" --notes-file "$BODY_FILE" "${PRERELEASE_ARGS[@]}" "${ASSETS[@]}" SHA256SUMS.txt
+          fi

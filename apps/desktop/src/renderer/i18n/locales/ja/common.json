@@ -5275,6 +5275,22 @@
         "refreshReconnect": "モデル一覧を更新できませんでした。このプロバイダーに再接続してから、もう一度お試しください。",
         "vertexCatalogUnavailable": "この API キーでは Vertex AI のモデル一覧を取得できません。キーと権限を確認するか、モデル ID を手動で追加してください。",
         "refreshFetchDisabled": "モデルカタログのリモート取得が無効のため、更新をスキップしました",
+        "picker": {
+          "heading": "追加するモデルを選択 · {{provider}}",
+          "intro_select": "プロバイダーからモデル一覧を取得しました。追加する新しいモデルにチェックを入れてください。既存のモデルは変更されません。",
+          "intro_upToDate": "今回追加できる新しいモデルはありません。結果を確認するか、提供終了となったモデルを整理できます。",
+          "searchPlaceholder": "モデル名または ID で検索",
+          "selected": "新しいモデル {{total}} 件中 {{count}} 件を選択",
+          "selectFiltered": "絞り込み結果を選択",
+          "clearSelection": "選択解除",
+          "selectAll": "すべて選択",
+          "empty_search": "一致するモデルがありません",
+          "empty_upstream": "追加できるモデルが返されませんでした",
+          "alreadyAdded": "追加済み",
+          "withdrawnHeading": "今回返されなかった既存モデル（チェックで削除、全 {{count}} 件）",
+          "removalSelected": "{{count}} 件を削除対象にしています。チェックのない新規モデルは追加されません。",
+          "confirm_other": "{{count}} 件のモデルを追加"
+        },
         "withdrawn": {
           "rowStatus": "前回の更新で未掲載",
           "refreshFound": "提供元で提供終了したモデル：{{count}} 件",

@@ -2498,6 +2498,30 @@ describe('provider:custom:* CRUD handlers', () => {
     expect(await status()).toBeUndefined();
   });
 
+  it('adds only picked models from the fetched draft and merges into the latest saved connection', async () => {
+    mountDb();
+    const harness = new IpcHarness();
+    registerProviderHandlers(harness, makeDeps());
+    const base: CustomProviderConfig = { id: 'picker-gw', name: 'Gateway', runtimes: {
+      codex: { baseUrl: 'https://picker.example.test/v1', models: [{ id: 'keep', name: 'Keep' }] },
+    } };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_CREATE, base, { codex: 'key' });
+    const draft: CustomProviderConfig = { ...base, runtimes: { codex: { ...base.runtimes.codex!,
+      models: [{ id: 'keep', name: 'Keep' }, { id: 'wanted', name: 'Wanted' }, { id: 'skipped', name: 'Skipped' }] } } };
+    await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, base, {}, {});
+    const res = await harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, draft, {}, {
+      applySelectedModels: { selectedIds: ['wanted', 'not-in-draft'], upstreamIdsByAgent: { codex: ['wanted', 'skipped', 'keep'] } },
+    }) as { ok: boolean; selectedAddedIds?: string[] };
+    expect(res).toMatchObject({ ok: true, selectedAddedIds: ['wanted'] });
+    expect((await getCustomProvider('picker-gw'))?.runtimes.codex?.models.map(m => m.id)).toEqual(['wanted', 'keep']);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, {
+      ...draft, runtimes: { codex: { ...draft.runtimes.codex!, baseUrl: 'https://changed.example/v1' } },
+    }, {}, { applySelectedModels: { selectedIds: ['skipped'] } })).rejects.toThrow(/INVALID_PARAMS/);
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_UPDATE, draft, { codex: 'new-key' }, {
+      applySelectedModels: { selectedIds: ['skipped'] },
+    })).rejects.toThrow(/INVALID_PARAMS/);
+  });
+
   it('cannot renew a withdrawal with an older listing after a newer partial response', async () => {
     mountDb();
     const harness = new IpcHarness();

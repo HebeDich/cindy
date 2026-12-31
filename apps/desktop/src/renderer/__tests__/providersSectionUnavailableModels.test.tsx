@@ -203,7 +203,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 }));
 
 vi.mock('@/lib/toast', () => ({
-  toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() },
+  toast: { error: vi.fn(), info: vi.fn(), success: vi.fn(), warning: vi.fn(), dismiss: vi.fn() },
 }));
 
 vi.mock('@/lib/customProviders', async (importOriginal) => ({
@@ -574,6 +574,90 @@ describe('ProvidersSection — 双栏管理', () => {
     view.unmount();
   });
 
+  const confirmSelection = async () => {
+    const dialog = await screen.findByRole('alertdialog');
+    const button = within(dialog).getByRole('button', { name: /settings\.providers\.models\.picker\.confirm/ });
+    await act(async () => { fireEvent.click(button); });
+  };
+  const refreshAndConfirm = async () => {
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    await confirmSelection();
+  };
+  it('opens a model picker on refresh and adds only the searched and selected models', async () => {
+    const config: CustomProviderConfig = {
+      id: 'picker-gw', name: 'Picker Gateway', runtimes: {
+        codex: { baseUrl: 'https://picker.example/v1', models: [
+          { id: 'keep-model', name: 'Keep Model', defaultEnabled: false },
+        ] },
+      },
+    };
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = ['picker-gw', 'xd'];
+    window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({
+      ok: true,
+      models: [
+        { id: 'keep-model', name: 'Keep Model' },
+        { id: 'alpha-new', name: 'Alpha New' },
+        { id: 'beta-new', name: 'Beta New' },
+        { id: 'beta-vision', name: 'Beta Vision' },
+      ],
+      complete: true,
+    }));
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' }));
+    });
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('Alpha New')).toBeTruthy();
+    expect(within(dialog).getByText('Beta New')).toBeTruthy();
+
+    const alphaBox = within(dialog).getByText('Alpha New').closest('label')!.querySelector('input') as HTMLInputElement;
+    fireEvent.click(alphaBox);
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'beta' } });
+    expect(within(dialog).queryByText('Alpha New')).toBeNull();
+    expect(within(dialog).getByText('Beta New')).toBeTruthy();
+    expect(within(dialog).getByText('Beta Vision')).toBeTruthy();
+
+    const visionBox = within(dialog).getByText('Beta Vision').closest('label')!.querySelector('input') as HTMLInputElement;
+    fireEvent.click(visionBox);
+    await confirmSelection();
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
+    const savedConfig = vi.mocked(updateCustomProvider).mock.calls[0]![0];
+    const savedOptions = vi.mocked(updateCustomProvider).mock.calls[0]![2];
+    expect(savedOptions?.applySelectedModels?.selectedIds).toEqual(['beta-new']);
+    expect(savedConfig.runtimes.codex!.models.map((model) => model.id).sort())
+      .toEqual(['beta-new', 'keep-model']);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('closes the refresh model picker on cancel without modifying saved models', async () => {
+    const config: CustomProviderConfig = {
+      id: 'cancel-gw', name: 'Cancel Gateway', runtimes: {
+        codex: { baseUrl: 'https://cancel.example/v1', models: [{ id: 'keep', name: 'Keep' }] },
+      },
+    };
+    const provider = buildUserProvider(config, {});
+    providerSnapshotState.customOverride = { ...provider, connected: true };
+    providerSnapshotState.order = ['cancel-gw', 'xd'];
+    window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({
+      ok: true,
+      models: [{ id: 'keep', name: 'Keep' }, { id: 'brand-new', name: 'Brand New' }],
+      complete: true,
+    }));
+    render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' }));
+    });
+    const dialog = await screen.findByRole('alertdialog');
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
+    });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+  });
+
   it('refreshes all saved Vertex runtimes and explains denied catalog access without replacing models', async () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'google-vertex')!;
     const baseUrl = 'https://aiplatform.eu.rep.googleapis.com';
@@ -604,7 +688,8 @@ describe('ProvidersSection — 双栏管理', () => {
     }
     denied = false;
     await act(async () => { fireEvent.click(refresh); });
-    expect(updateCustomProvider).toHaveBeenCalledOnce();
+    await confirmSelection();
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
     for (const agent of agents) {
       expect(vi.mocked(updateCustomProvider).mock.calls[0][0].runtimes[agent]!.models)
         .toContainEqual(expect.objectContaining({ id: 'gemini-new' }));
@@ -641,6 +726,7 @@ describe('ProvidersSection — 双栏管理', () => {
     } finally {
       await act(async () => { release(); });
     }
+    await confirmSelection();
     await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
     const saved = vi.mocked(updateCustomProvider).mock.lastCall![0];
     expect(saved.runtimes.codex!.models).toContainEqual(config.runtimes.codex!.models.find(m => m.id === 'manual-model'));
@@ -678,7 +764,16 @@ describe('ProvidersSection — 双栏管理', () => {
   const current = ['keep-1', 'keep-2', 'keep-3'].map(id => ({ id, name: id }));
   const answerRemoval = (removed: { agent: 'codex' | 'pi'; modelId: string }[], gone: string[]) =>
     vi.mocked(updateCustomProvider).mockImplementation(async (_config, _keys, options) =>
-      options?.removeWithdrawnModels ? { ok: true, withdrawnRemoved: removed, withdrawnGoneIds: gone } : { ok: true });
+      options?.applySelectedModels ? { ok: true, withdrawnRemoved: removed, withdrawnGoneIds: gone } : { ok: true });
+  const openWithdrawnDialog = async () => {
+    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    return screen.findByRole('alertdialog');
+  };
+  const confirmWithdrawn = async (dialog: HTMLElement) => {
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: /settings\.providers\.models\.picker\.confirm/ }));
+    });
+  };
   it.each([
     ['incomplete catalog', { ok: true, models: current, complete: false }],
     ['catalog without completeness', { ok: true, models: current }],
@@ -688,6 +783,7 @@ describe('ProvidersSection — 双栏管理', () => {
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
     await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(vi.mocked(updateCustomProvider).mock.lastCall![0].runtimes.codex!.models.map(m => m.id))
       .toEqual(['old-a', 'keep-1', 'keep-2', 'keep-3', 'manual', 'wizard-typed']);
     expect(toast.info).not.toHaveBeenCalled();
@@ -722,17 +818,14 @@ describe('ProvidersSection — 双栏管理', () => {
     const disable = vi.fn<typeof window.electronAPI.maker.setModelDisable>(async () => ({ ok: true as const }));
     window.electronAPI.maker.setModelDisable = disable;
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
-    await waitFor(() => expect(toast.info).toHaveBeenCalledOnce());
-    await act(async () => { vi.mocked(toast.info).mock.lastCall![1]!.action!.onClick(); });
-    const dialog = await screen.findByRole('alertdialog');
+    const dialog = await openWithdrawnDialog();
     vi.mocked(updateCustomProvider).mockImplementation(async (_config, _keys, options) => {
-      if (!options?.removeWithdrawnModels) return { ok: true };
+      if (!options?.applySelectedModels) return { ok: true };
       setDataOwnerGeneration('owner-2');
       return { ok: true, withdrawnRemoved: [{ agent: 'codex', modelId: 'old-a' }], withdrawnGoneIds: ['old-a'] };
     });
-    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.models.withdrawn.confirm' })); });
-    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(2));
+    await confirmWithdrawn(dialog);
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
     expect(resetModelVisibilities).not.toHaveBeenCalled();
     expect(disable).not.toHaveBeenCalled();
   });
@@ -743,6 +836,7 @@ describe('ProvidersSection — 双栏管理', () => {
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
     await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(toast.info).not.toHaveBeenCalled();
   });
 
@@ -759,23 +853,18 @@ describe('ProvidersSection — 双栏管理', () => {
     const disable = vi.fn(async () => ({ ok: true as const }));
     window.electronAPI.maker.setModelDisable = disable;
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
-    await waitFor(() => expect(toast.info).toHaveBeenCalledOnce());
+    const dialog = await openWithdrawnDialog();
     expect(fetchModels).toHaveBeenCalledWith(expect.objectContaining({
       agent: 'codex', authMethod: 'none', baseUrl: 'http://127.0.0.1:11434/v1',
       modelsUrl: 'http://localhost:11434/v1/models',
     }));
-    expect(vi.mocked(toast.info).mock.lastCall![0]).toBe('settings.providers.models.withdrawn.refreshFound');
-    expect(vi.mocked(updateCustomProvider).mock.calls[0]![0].runtimes.codex!.models
-      .filter(model => model.missingUpstream).map(model => model.id)).toEqual(['old-a']);
-    await act(async () => { vi.mocked(toast.info).mock.lastCall![1]!.action!.onClick(); });
-    const dialog = await screen.findByRole('alertdialog');
+    expect(updateCustomProvider).not.toHaveBeenCalled();
     expect(within(dialog).getByText('Old A')).toBeTruthy();
     answerRemoval([{ agent: 'codex', modelId: 'old-a' }], ['old-a']);
-    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.models.withdrawn.confirm' })); });
-    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(2));
+    await confirmWithdrawn(dialog);
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
     expect(vi.mocked(updateCustomProvider).mock.lastCall![2]).toMatchObject({
-      source: 'manual-settings', removeWithdrawnModels: [{ agent: 'codex', modelId: 'old-a' }],
+      applySelectedModels: expect.objectContaining({ removeIdsByAgent: { codex: ['old-a'] } }),
     });
     expect(resetModelVisibilities).toHaveBeenCalledWith(provider.id, [{ agent: 'codex', modelId: 'old-a' }]);
     expect(disable).toHaveBeenCalledWith({ kind: 'model', providerId: provider.id, modelIds: ['old-a'], disabled: false });
@@ -800,6 +889,7 @@ describe('ProvidersSection — 双栏管理', () => {
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
     await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(toast.info).not.toHaveBeenCalled();
   });
 
@@ -809,23 +899,16 @@ describe('ProvidersSection — 双栏管理', () => {
     const disable = vi.fn(async () => ({ ok: true as const }));
     window.electronAPI.maker.setModelDisable = disable;
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
-    await waitFor(() => expect(toast.info).toHaveBeenCalledOnce());
-    expect(vi.mocked(toast.info).mock.lastCall![0]).toBe('settings.providers.models.withdrawn.refreshFound');
-    expect(vi.mocked(updateCustomProvider).mock.calls[0]![0].runtimes.codex!.models
-      .filter(model => model.missingUpstream).map(model => model.id)).toEqual(['old-a']);
-    await act(async () => { vi.mocked(toast.info).mock.lastCall![1]!.action!.onClick(); });
-    const dialog = await screen.findByRole('alertdialog');
-    const boxes = within(dialog).getAllByRole('checkbox');
-    expect(boxes).toHaveLength(2);
+    const dialog = await openWithdrawnDialog();
+    expect(updateCustomProvider).not.toHaveBeenCalled();
+    expect(within(dialog).getAllByRole('checkbox')).toHaveLength(1);
     expect(within(dialog).getByText('Old A')).toBeTruthy();
     expect(within(dialog).queryByText('Manual')).toBeNull();
-    expect((boxes[1] as HTMLInputElement).checked).toBe(true);
     answerRemoval([{ agent: 'codex', modelId: 'old-a' }], ['old-a']);
-    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.models.withdrawn.confirm' })); });
-    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(2));
+    await confirmWithdrawn(dialog);
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
     expect(vi.mocked(updateCustomProvider).mock.lastCall![2]).toMatchObject({
-      source: 'manual-settings', removeWithdrawnModels: [{ agent: 'codex', modelId: 'old-a' }],
+      applySelectedModels: expect.objectContaining({ selectedIds: [], removeIdsByAgent: { codex: ['old-a'] } }),
     });
     expect(resetModelVisibilities).toHaveBeenCalledWith(provider.id, [{ agent: 'codex', modelId: 'old-a' }]);
     expect(disable).toHaveBeenCalledWith({ kind: 'model', providerId: provider.id, modelIds: ['old-a'], disabled: false });
@@ -845,15 +928,12 @@ describe('ProvidersSection — 双栏管理', () => {
     const disable = vi.fn(async () => ({ ok: true as const }));
     window.electronAPI.maker.setModelDisable = disable;
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
-    await waitFor(() => expect(toast.info).toHaveBeenCalledOnce());
-    await act(async () => { vi.mocked(toast.info).mock.lastCall![1]!.action!.onClick(); });
-    const dialog = await screen.findByRole('alertdialog');
+    const dialog = await openWithdrawnDialog();
     answerRemoval([{ agent: 'codex', modelId: 'old-a' }], []);
-    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.models.withdrawn.confirm' })); });
-    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(updateCustomProvider).mock.lastCall![2]?.removeWithdrawnModels)
-      .toEqual([{ agent: 'codex', modelId: 'old-a' }]);
+    await confirmWithdrawn(dialog);
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(updateCustomProvider).mock.lastCall![2]?.applySelectedModels?.removeIdsByAgent)
+      .toEqual({ codex: ['old-a'] });
     expect(resetModelVisibilities).toHaveBeenCalledWith(provider.id, [{ agent: 'codex', modelId: 'old-a' }]);
     expect(disable).not.toHaveBeenCalled();
   });
@@ -867,14 +947,11 @@ describe('ProvidersSection — 双栏管理', () => {
     const disable = vi.fn<typeof window.electronAPI.maker.setModelDisable>(async () => ({ ok: true as const }));
     window.electronAPI.maker.setModelDisable = disable;
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
-    await waitFor(() => expect(toast.info).toHaveBeenCalledOnce());
-    await act(async () => { vi.mocked(toast.info).mock.lastCall![1]!.action!.onClick(); });
-    const dialog = await screen.findByRole('alertdialog');
+    const dialog = await openWithdrawnDialog();
     const ids = Array.from({ length: gone }, (_, index) => `m-${index}`);
     answerRemoval(ids.map(modelId => ({ agent: 'codex' as const, modelId })), ids);
-    await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.models.withdrawn.confirm' })); });
-    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(2));
+    await confirmWithdrawn(dialog);
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(disable).toHaveBeenCalledTimes(batches));
     expect(disable.mock.calls.every(([input]) => input.kind === 'model' && input.modelIds.length <= 512)).toBe(true);
     if (gone === 0) expect(toast.info).toHaveBeenLastCalledWith('settings.providers.models.withdrawn.stale');
@@ -884,16 +961,13 @@ describe('ProvidersSection — 双栏管理', () => {
     selectWithdrawnProvider();
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: [], complete: true }));
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
-    await waitFor(() => expect(toast.info).toHaveBeenCalledOnce());
-    await act(async () => { vi.mocked(toast.info).mock.lastCall![1]!.action!.onClick(); });
-    const dialog = await screen.findByRole('alertdialog');
+    const dialog = await openWithdrawnDialog();
     expect(within(dialog).getByText('settings.providers.models.withdrawn.suspicious')).toBeTruthy();
     const boxes = within(dialog).getAllByRole('checkbox') as HTMLInputElement[];
-    expect(boxes).toHaveLength(5);
+    expect(boxes).toHaveLength(4);
     expect(boxes.every(box => !box.checked)).toBe(true);
-    expect((within(dialog).getByRole('button', { name: 'settings.providers.models.withdrawn.confirm' }) as HTMLButtonElement).disabled).toBe(true);
-    expect(updateCustomProvider).toHaveBeenCalledOnce();
+    expect((within(dialog).getByRole('button', { name: /settings\.providers\.models\.picker\.confirm/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(updateCustomProvider).not.toHaveBeenCalled();
   });
 
   const miniMaxConfig = () => ({
@@ -941,7 +1015,7 @@ describe('ProvidersSection — 双栏管理', () => {
       if (kind === 'hidden') expect(speech[0].defaultEnabled).toBe(false);
       expect(setModelVisibilities).not.toHaveBeenCalled();
       expect(vi.mocked(updateCustomProvider).mock.lastCall![2])
-        .toEqual({ source: 'manual-settings', speechReferenceRefreshAgents: ['codex'] });
+        .toMatchObject({ source: 'manual-settings', speechReferenceRefreshAgents: ['codex'] });
       if (kind === 'missing') {
         expect(toast.success).toHaveBeenLastCalledWith('settings.providers.models.refreshSpeechAdded');
         const persisted = structuredClone(saved);
@@ -965,10 +1039,11 @@ describe('ProvidersSection — 双栏管理', () => {
     selectSpeechProvider(config, modelRegistry);
     window.electronAPI.maker.fetchProviderModels = vi.fn(async () => ({ ok: true, models: [discovered] }));
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-    await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+    await refreshAndConfirm();
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
     const saved = vi.mocked(updateCustomProvider).mock.lastCall![0];
     expect(vi.mocked(updateCustomProvider).mock.lastCall![2])
-      .toEqual({ source: 'manual-settings', speechReferenceRefreshAgents: ['codex'] });
+      .toMatchObject({ source: 'manual-settings', speechReferenceRefreshAgents: ['codex'] });
     expect(buildUserProvider(saved, { modelRegistry }).audioModels?.map(model => model.id))
       .toEqual([discovered.id]);
     expect(saved.runtimes.codex!.models.find(model => model.id === discovered.id)?.mode).toBeUndefined();
@@ -1077,12 +1152,13 @@ describe('ProvidersSection — 双栏管理', () => {
           : { ok: true, models: [{ id: 'another-chat', name: 'Another chat' }] }
       ));
       render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
-      await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
+      await refreshAndConfirm();
+      await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
       const saved = vi.mocked(updateCustomProvider).mock.lastCall![0];
       expect(saved.runtimes.codex!.models.some(model => model.id === 'speech-2.8-turbo')).toBe(false);
       expect(saved.runtimes.pi!.models).toEqual(expect.arrayContaining(config.runtimes.pi.models));
       expect(vi.mocked(updateCustomProvider).mock.lastCall![2])
-        .toEqual({ source: 'manual-settings', speechReferenceRefreshAgents: kind === 'failed-target' ? ['pi'] : ['codex', 'pi'] });
+        .toMatchObject({ source: 'manual-settings', speechReferenceRefreshAgents: kind === 'failed-target' ? ['pi'] : ['codex', 'pi'] });
       expect(setModelVisibilities).not.toHaveBeenCalled();
     },
   );
@@ -1243,7 +1319,9 @@ describe('ProvidersSection — 双栏管理', () => {
     const refresh = screen.getByRole('button', { name: 'settings.providers.models.refreshAria' });
     expect(refresh.hasAttribute('disabled')).toBe(false);
     await act(async () => { fireEvent.click(refresh); });
-    expect(updateCustomProvider).toHaveBeenCalledOnce();
+    await confirmSelection();
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('settings.providers.models.refreshAdded'));
     expect(vi.mocked(updateCustomProvider).mock.calls[0][0].runtimes.codex!.models).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'old-model', defaultEnabled: false }), expect.objectContaining({ id: 'new-model' }),
     ]));
@@ -1267,9 +1345,10 @@ describe('ProvidersSection — 双栏管理', () => {
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
     await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' })); });
     if (partialSuccess) {
+      await confirmSelection();
+      await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('settings.providers.models.refreshAdded'));
       expect(toast.error).not.toHaveBeenCalled();
-      expect(toast.success).toHaveBeenCalledWith('settings.providers.models.refreshAdded');
-      expect(updateCustomProvider).toHaveBeenCalledOnce();
       const saved = vi.mocked(updateCustomProvider).mock.calls[0][0];
       expect(saved.runtimes.codex!.models).toEqual([expect.objectContaining({ id: 'old-model', defaultEnabled: false })]);
       expect(saved.runtimes.pi!.models).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'new-model' })]));
@@ -1294,15 +1373,15 @@ describe('ProvidersSection — 双栏管理', () => {
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
     const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
     await act(async () => { fireEvent.click(refresh); });
-    await waitFor(() => expect((refresh as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith('settings.providers.models.refreshFailed'));
     expect(updateCustomProvider).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledExactlyOnceWith('settings.providers.models.refreshFailed');
     expect(refetchProvidersSpy).toHaveBeenCalledOnce();
     await act(async () => { fireEvent.click(refresh); });
+    await confirmSelection();
     await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
   });
 
-  it('leaves a revoked Flash model for the next refresh when the connection changes before saving', async () => {
+  it('clears a revoked Flash model on refresh and skips writes when a later refresh context changes', async () => {
     const runtime = { baseUrl: 'https://open.bigmodel.cn/api/paas/v4', catalogPresetId: 'zhipu-glm-cn', models: [
       { id: 'glm-5', name: 'Chat' }, { id: 'glm-realtime-flash', name: 'Flash',
         discoveredMetadata: { mode: 'realtime' as const, modalities: { input: ['audio'], output: ['audio'] } } },
@@ -1311,17 +1390,18 @@ describe('ProvidersSection — 双栏管理', () => {
       codex: { ...runtime, wireProtocol: 'openai-responses' }, pi: { ...structuredClone(runtime), wireProtocol: 'openai-chat' },
     } });
     const revoked = { ok: true, models: [{ id: 'glm-5', name: 'Chat' }], complete: true, glmFlashProbe: 'unavailable' as const };
-    window.electronAPI.maker.fetchProviderModels = vi.fn().mockResolvedValue(revoked)
-      .mockResolvedValueOnce(revoked)
-      .mockResolvedValueOnce({ ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' });
+    const fetchRevoked = vi.fn().mockResolvedValue(revoked);
+    window.electronAPI.maker.fetchProviderModels = fetchRevoked;
     vi.mocked(updateCustomProvider).mockResolvedValue({ ok: true });
     render(<MemoryRouter><ProvidersSection /></MemoryRouter>);
     const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
     await act(async () => { fireEvent.click(refresh); });
-    expect(updateCustomProvider).not.toHaveBeenCalled();
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledTimes(1));
     expect(refetchProvidersSpy).toHaveBeenCalledOnce();
+    fetchRevoked.mockResolvedValueOnce({ ok: false, code: 'UNKNOWN', detail: 'model discovery context changed' });
     await act(async () => { fireEvent.click(refresh); });
-    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledOnce());
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.providers.models.refreshFailed'));
+    expect(updateCustomProvider).toHaveBeenCalledTimes(1);
     for (const saved of Object.values(vi.mocked(updateCustomProvider).mock.calls[0]![0].runtimes)) {
       expect(saved!.models.find(model => model.id === 'glm-realtime-flash')?.discoveredMetadata).not.toHaveProperty('modalities');
     }
@@ -1361,22 +1441,25 @@ describe('ProvidersSection — 双栏管理', () => {
     const refresh = await screen.findByRole('button', { name: 'settings.providers.models.refreshAria' });
     await act(async () => { fireEvent.click(refresh); });
     if (id === 'openrouter-retry') {
+      await waitFor(() => expect(toast.error).toHaveBeenCalled());
       expect(updateCustomProvider).not.toHaveBeenCalled();
-      expect((refresh as HTMLButtonElement).disabled).toBe(false);
       await act(async () => { fireEvent.click(refresh); });
-      expect(fetchModels).toHaveBeenCalledTimes(2);
+      await confirmSelection();
+      await waitFor(() => expect(fetchModels).toHaveBeenCalledTimes(2));
+    } else {
+      await confirmSelection();
     }
     expect(fetchModels).toHaveBeenCalledWith(expect.objectContaining({
       savedProviderId: id, authMethod: method, baseUrl, modelsUrl: `${baseUrl}/models`,
     }));
     if (method === 'oauth') expect(readCustomProviderKey).not.toHaveBeenCalled();
-    expect(updateCustomProvider).toHaveBeenCalledWith(expect.objectContaining({ id,
+    await waitFor(() => expect(updateCustomProvider).toHaveBeenCalledWith(expect.objectContaining({ id,
       ...(method === 'oauth' ? { auth: { method, oauth } } : {}),
       runtimes: expect.objectContaining({ codex: expect.objectContaining({ models: expect.arrayContaining([
         expect.objectContaining({ id: 'new-model', discoveredMetadata: { nativeApi: 'openai-responses' } }),
         ...(hasModels ? [expect.objectContaining({ id: 'old-model', contextWindow: 64000, defaultEnabled: false })] : []),
       ]) }) }),
-    }), {}, { source: 'manual-settings' });
+    }), {}, expect.objectContaining({ source: 'manual-settings' })));
     const saved = vi.mocked(updateCustomProvider).mock.calls[0]![0];
     for (const modelId of ['new-model', 'chat-model']) {
       const model = saved.runtimes.codex?.models.find(model => model.id === modelId);

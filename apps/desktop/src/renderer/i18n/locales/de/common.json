@@ -5336,6 +5336,23 @@
         "refreshReconnect": "Die Modellliste konnte nicht aktualisiert werden. Verbinde diesen Anbieter erneut und versuche es noch einmal.",
         "vertexCatalogUnavailable": "Mit diesem API-Schlüssel lässt sich die Vertex AI-Modellliste nicht abrufen. Prüfe den Schlüssel und seine Berechtigungen oder füge eine Modell-ID manuell hinzu.",
         "refreshFetchDisabled": "Abruf des Remote-Modellkatalogs ist deaktiviert – Aktualisierung übersprungen",
+        "picker": {
+          "heading": "Hinzuzufügende Modelle auswählen · {{provider}}",
+          "intro_select": "Die Modellliste wurde vom Anbieter abgerufen. Wähle neue Modelle zum Hinzufügen aus; vorhandene Modelle bleiben unverändert.",
+          "intro_upToDate": "Diesmal gibt es keine neuen Modelle. Prüfe das Ergebnis unten oder verwalte nicht mehr angebotene Modelle.",
+          "searchPlaceholder": "Modellname oder ID suchen",
+          "selected": "{{count}} von {{total}} neuen Modellen ausgewählt",
+          "selectFiltered": "Gefilterte auswählen",
+          "clearSelection": "Auswahl leeren",
+          "selectAll": "Alle auswählen",
+          "empty_search": "Keine passenden Modelle",
+          "empty_upstream": "Der Anbieter hat keine hinzuzufügenden Modelle zurückgegeben",
+          "alreadyAdded": "Bereits hinzugefügt",
+          "withdrawnHeading": "Gespeicherte Modelle, die diesmal fehlten (zum Entfernen anhaken, {{count}} gesamt)",
+          "removalSelected": "{{count}} zum Entfernen markiert. Nicht angehakte neue Modelle werden nicht hinzugefügt.",
+          "confirm_one": "{{count}} Modell hinzufügen",
+          "confirm_other": "{{count}} Modelle hinzufügen"
+        },
         "withdrawn": {
           "rowStatus": "Beim letzten Abruf nicht gelistet",
           "refreshFound": "Nicht mehr angebotene Modelle: {{count}}",

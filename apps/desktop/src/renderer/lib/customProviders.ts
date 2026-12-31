@@ -153,6 +153,7 @@ export function appendDiscoveredCustomProviderModels(
   existing: readonly ProviderRuntimeModelConfig[],
   discovered: readonly DiscoveredModel[],
   discoveryUrl?: string,
+  selectedIds?: ReadonlySet<string>,
 ): { models: ProviderRuntimeModelConfig[]; addedIds: string[] } {
   let prior = existing;
   const openRouterCatalog = !!discoveryUrl && isOpenRouterModelsUrl(discoveryUrl);
@@ -173,8 +174,9 @@ export function appendDiscoveredCustomProviderModels(
     }
     prior = [...normalized.values()];
   }
-  const listed = new Set(discovered.map((model) => model.id));
-  const models = mergeDiscoveredRuntimeModels(prior, discovered, false, openRouterCatalog).map((model) => {
+  const toMerge = selectedIds ? discovered.filter((model) => selectedIds.has(model.id)) : discovered;
+  const listed = new Set(toMerge.map((model) => model.id));
+  const models = mergeDiscoveredRuntimeModels(prior, toMerge, false, openRouterCatalog).map((model) => {
     if (!listed.has(model.id)) return model;
     const { missingUpstream: _missing, ...rest } = model;
     return !rest.nameExplicit && !rest.route ? { ...rest, listedUpstream: true as const } : rest;
