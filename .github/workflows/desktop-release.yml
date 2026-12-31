@@ -70,7 +70,7 @@ jobs:
           const selected = isDispatch ? (process.env.INPUT_TARGETS || 'all') : 'all';
           const all = [
             { target: 'win32-x64', os: 'windows-2025', platform: 'win32', arch: 'x64', pnpmOs: 'win32' },
-            { target: 'darwin-arm64', os: 'macos-15', platform: 'darwin', arch: 'arm64', pnpmOs: 'darwin' },
+            { target: 'darwin-arm64', os: 'macos-14', platform: 'darwin', arch: 'arm64', pnpmOs: 'darwin' },
             { target: 'linux-x64', os: 'ubuntu-24.04', platform: 'linux', arch: 'x64', pnpmOs: 'linux' },
           ];
           const matrix = { include: selected === 'all' ? all : all.filter((item) => item.target === selected) };
@@ -134,7 +134,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fakeroot dpkg-dev desktop-file-utils libarchive-tools binutils
+          sudo apt-get install -y --no-install-recommends fakeroot dpkg-dev desktop-file-utils libarchive-tools binutils \
+            nasm pkg-config libwayland-dev wayland-protocols libwayland-bin libpng-dev \
+            libx11-dev libxext-dev libxfixes-dev libxcomposite-dev libxtst-dev \
+            libxkbcommon-dev libjson-c-dev libglib2.0-dev libxrandr-dev
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -192,6 +195,7 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [prepare, build]
+    if: always() && needs.prepare.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -239,5 +243,7 @@ jobs:
           else
             PRERELEASE_ARGS=()
             if [ "$PRERELEASE" = "true" ]; then PRERELEASE_ARGS=(--prerelease); fi
-            gh release create "$TAG" --repo "$REPO" --target "$COMMIT_SHA" --title "Cindy ${VERSION}" --notes-file "$BODY_FILE" "${PRERELEASE_ARGS[@]}" "${ASSETS[@]}" SHA256SUMS.txt
+            gh release create "$TAG" --repo "$REPO" --target "$COMMIT_SHA" --title "Cindy ${VERSION}" --notes-file "$BODY_FILE" "${PRERELEASE_ARGS[@]}" "${ASSETS[@]}" SHA256SUMS.txt || {
+              gh release upload "$TAG" --repo "$REPO" --clobber "${ASSETS[@]}" SHA256SUMS.txt
+            }
           fi
