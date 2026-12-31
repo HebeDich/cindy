@@ -70,7 +70,7 @@ jobs:
           const selected = isDispatch ? (process.env.INPUT_TARGETS || 'all') : 'all';
           const all = [
             { target: 'win32-x64', os: 'windows-2025', platform: 'win32', arch: 'x64', pnpmOs: 'win32' },
-            { target: 'darwin-arm64', os: 'macos-14', platform: 'darwin', arch: 'arm64', pnpmOs: 'darwin' },
+            { target: 'darwin-arm64', os: 'macos-latest', platform: 'darwin', arch: 'arm64', pnpmOs: 'darwin' },
             { target: 'linux-x64', os: 'ubuntu-24.04', platform: 'linux', arch: 'x64', pnpmOs: 'linux' },
           ];
           const matrix = { include: selected === 'all' ? all : all.filter((item) => item.target === selected) };
@@ -222,8 +222,8 @@ jobs:
           find . -maxdepth 1 -type f \( -name '*.exe' -o -name '*.deb' -o -name '*.zip' -o -name '*.build-info.json' \) -exec sha256sum {} + > SHA256SUMS.txt
           mapfile -t ASSETS < <(find . -maxdepth 1 -type f \( -name '*.exe' -o -name '*.deb' -o -name '*.zip' -o -name '*.build-info.json' \) -printf '%f\n' | sort)
           if [ "${#ASSETS[@]}" -eq 0 ]; then
-            echo 'No installer assets found' >&2
-            exit 1
+            echo '::warning::No installer assets were produced (build may have been cancelled or failed); skipping release update.'
+            exit 0
           fi
           BODY_FILE="$RUNNER_TEMP/release-notes.md"
           {
@@ -232,9 +232,13 @@ jobs:
             echo "Build commit: \`${COMMIT_SHA}\`"
             echo ""
             echo "### Downloads"
-            echo "- Windows x64: \`cindy-${VERSION}-Setup.exe\` (unsigned; SmartScreen may prompt: More info -> Run anyway)"
-            echo "- macOS Apple Silicon (arm64): \`cindy-${VERSION}-arm64.zip\` (ad-hoc signed; after unzipping run \`xattr -cr Cindy.app\` or open via right-click -> Open)"
-            echo "- Linux x64: \`cindy-${VERSION}-amd64.deb\`"
+            for asset in "${ASSETS[@]}"; do
+              case "$asset" in
+                *.exe) echo "- Windows x64: \`${asset}\` (unsigned; SmartScreen may prompt: More info -> Run anyway)" ;;
+                *.deb) echo "- Linux x64: \`${asset}\`" ;;
+                *.zip) echo "- macOS Apple Silicon (arm64): \`${asset}\` (ad-hoc signed; after unzipping run \`xattr -cr Cindy.app\` or open via right-click -> Open)" ;;
+              esac
+            done
             echo ""
             echo "Checksums are listed in \`SHA256SUMS.txt\`."
           } > "$BODY_FILE"
