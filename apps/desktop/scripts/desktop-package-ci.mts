@@ -243,7 +243,10 @@ async function buildDesktopPackage(output: string, spec: DesktopPackageBuild) {
   delete env.CINDY_WIN_SIGN_CMD;
   const args = ['scripts/package-desktop.mjs', '--platform', spec.platform, '--arch', spec.arch, '--region', spec.region,
     '--version', spec.version, '--vendors', 'pinned', '--skip-smoke', '--no-sign', '--ci-artifact'];
-  if (spec.platform === 'darwin') await runWithPackageWatchdog(process.execPath, args, desktopRoot, env);
+  const silenceMs = Number(process.env.DESKTOP_PACKAGE_WATCHDOG_SILENCE_MINUTES) > 0
+    ? Number(process.env.DESKTOP_PACKAGE_WATCHDOG_SILENCE_MINUTES) * 60_000
+    : 15 * 60_000;
+  if (spec.platform === 'darwin') await runWithPackageWatchdog(process.execPath, args, desktopRoot, env, silenceMs);
   else run(process.execPath, args, desktopRoot, env);
   const { RELEASE_DIR, packagedAppName } = await import('./ci/lib.mjs');
   const target = `${spec.platform}-${spec.arch}`;
