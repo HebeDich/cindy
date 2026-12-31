@@ -1849,6 +1849,15 @@ if (isWin) {
         },
         appId: CINDY_APP_ID,
         productName: CINDY_EXE,
+        ...(process.env.CINDY_GITHUB_PUBLISH_OWNER && process.env.CINDY_GITHUB_PUBLISH_REPO
+          ? {
+              publish: [{
+                provider: 'github',
+                owner: process.env.CINDY_GITHUB_PUBLISH_OWNER,
+                repo: process.env.CINDY_GITHUB_PUBLISH_REPO,
+              }],
+            }
+          : {}),
         extraMetadata: { description: BRAND_IDENTITY.displayName },
         nsis: {
           oneClick: false,

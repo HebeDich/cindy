@@ -151,6 +151,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DESKTOP_PACKAGE_OUT: ${{ runner.temp }}/desktop-package
+          CINDY_GITHUB_PUBLISH_OWNER: ${{ github.repository_owner }}
+          CINDY_GITHUB_PUBLISH_REPO: ${{ github.event.repository.name }}
         run: pnpm --filter desktop package:ci build
 
       - name: Verify client package archive
