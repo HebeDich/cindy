@@ -226,7 +226,26 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          find . -maxdepth 1 -type f \( -name '*.exe' -o -name '*.deb' -o -name '*.zip' -o -name '*.build-info.json' \) -exec sha256sum {} + > SHA256SUMS.txt
+          mkdir -p "$RUNNER_TEMP/old-sums"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release download "$TAG" --repo "$REPO" --pattern 'SHA256SUMS.txt' --clobber --dir "$RUNNER_TEMP/old-sums" || true
+          fi
+          find . -maxdepth 1 -type f \( -name '*.exe' -o -name '*.deb' -o -name '*.zip' -o -name '*.build-info.json' \) -exec sha256sum {} + > new-SHA256SUMS.txt
+          python3 - <<'PY'
+          import os
+          sums = {}
+          for candidate in [os.path.join(os.environ['RUNNER_TEMP'], 'old-sums', 'SHA256SUMS.txt'), 'new-SHA256SUMS.txt']:
+              if not os.path.isfile(candidate):
+                  continue
+              with open(candidate, encoding='utf-8') as handle:
+                  for line in handle:
+                      parts = line.strip().split(None, 1)
+                      if len(parts) == 2:
+                          sums[parts[1].lstrip('*')] = parts[0]
+          with open('SHA256SUMS.txt', 'w', encoding='utf-8') as out:
+              for name in sorted(sums):
+                  out.write(f"{sums[name]}  {name}\n")
+          PY
           mapfile -t ASSETS < <(find . -maxdepth 1 -type f \( -name '*.exe' -o -name '*.deb' -o -name '*.zip' -o -name '*.build-info.json' \) -printf '%f\n' | sort)
           if [ "${#ASSETS[@]}" -eq 0 ]; then
             echo '::warning::No installer assets were produced (build may have been cancelled or failed); skipping release update.'
