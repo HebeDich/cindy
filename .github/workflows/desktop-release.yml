@@ -34,6 +34,7 @@ concurrency:
 
 jobs:
   prepare:
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -96,7 +97,6 @@ jobs:
       DESKTOP_TARGET: ${{ matrix.target }}
       DESKTOP_REGION: ${{ needs.prepare.outputs.region }}
       DESKTOP_VERSION: ${{ needs.prepare.outputs.version }}
-      DESKTOP_PACKAGE_OUT: ${{ runner.temp }}/desktop-package
       XDT_SKIP_AGENT_BIN_INSTALL: '1'
       CINDY_FORGE_CI_ARTIFACT: '1'
     steps:
@@ -146,13 +146,18 @@ jobs:
       - name: Build unsigned client package
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DESKTOP_PACKAGE_OUT: ${{ runner.temp }}/desktop-package
         run: pnpm --filter desktop package:ci build
 
       - name: Verify client package archive
+        env:
+          DESKTOP_PACKAGE_OUT: ${{ runner.temp }}/desktop-package
         run: pnpm --filter desktop package:ci verify
 
       - name: Stage installer files
         shell: bash
+        env:
+          DESKTOP_PACKAGE_OUT: ${{ runner.temp }}/desktop-package
         run: |
           mkdir -p "${RUNNER_TEMP}/release-assets"
           node <<'NODE'
