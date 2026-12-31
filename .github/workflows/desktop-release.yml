@@ -269,7 +269,7 @@ jobs:
             echo "Build commit: \`${COMMIT_SHA}\`"
             if [ "$REGION" = "cn" ]; then
               echo ""
-              echo "> 中国大陆版（cn）：连接 auth.cindy.com.cn，支持微信扫码登录、Apple 登录与手机号验证码登录。应用内部标识为 CindyCN（与全球版目录隔离）。"
+              echo "> 中国大陆版（cn）：连接 auth.cindy.com.cn，支持微信扫码登录、Apple 登录与手机号验证码登录。国内版与全球版的用户数据目录相互隔离（请勿与海外版覆盖安装在同一账号数据上混用）。"
             fi
             echo ""
             echo "### Downloads"
