@@ -113,13 +113,11 @@ jobs:
         with:
           lfs: true
           fetch-depth: 1
-          persist-credentials: false
+          persist-credentials: true
 
       - name: Fetch migration freeze baseline commit
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git -c http.extraHeader="Authorization: Bearer $GITHUB_TOKEN" fetch --depth=1 origin 51440f675cbc8a42c582614dda6b3c34e65c298d
+          git fetch --depth=1 origin 51440f675cbc8a42c582614dda6b3c34e65c298d
 
       - name: Verify Git LFS assets are materialized
         run: git lfs pull
